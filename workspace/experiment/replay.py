@@ -191,7 +191,7 @@ class MeasuredReplayBackend:
         if affected is not None and not changed_other_sessions.issubset(affected):
             raise ReplayIncompleteError("affected_session_ids_missing", state, request, profile)
         other_sessions = set(sessions).difference({session_id})
-        if transition.preemptions and self._strict and affected is None:
+        if transition.preemptions and self._strict and not affected:
             raise ReplayIncompleteError("affected_session_ids_missing", state, request, profile)
         if transition.preemptions and other_sessions and affected is None:
             raise ReplayIncompleteError("affected_session_ids_missing", state, request, profile)
@@ -201,6 +201,18 @@ class MeasuredReplayBackend:
         resident = transition.resident_kv_mib_after if transition.resident_kv_mib_after is not None else current.resident_kv_mib
         cumulative = transition.kv_cumulative_mib if transition.kv_cumulative_mib is not None else current.cumulative_kv_mib
         current_update = update_map.get(session_id, {})
+        if (
+            transition.resident_kv_mib_after is not None
+            and current_update.get("resident_kv_mib") is not None
+            and current_update["resident_kv_mib"] != transition.resident_kv_mib_after
+        ):
+            raise ReplayIncompleteError("resource_transition_ambiguous", state, request, profile)
+        if (
+            transition.kv_cumulative_mib is not None
+            and current_update.get("cumulative_kv_mib") is not None
+            and current_update["cumulative_kv_mib"] != transition.kv_cumulative_mib
+        ):
+            raise ReplayIncompleteError("resource_transition_ambiguous", state, request, profile)
         if current_update.get("resident_kv_mib") is not None:
             resident = current_update["resident_kv_mib"]
         if current_update.get("cumulative_kv_mib") is not None:
@@ -288,13 +300,14 @@ class MeasuredReplayBackend:
         ordered = self._ordered_requests(requests)
         forecast_map: dict[str, Mapping[str, Any]] = dict(forecasts or {})
         if predicted_losses:
-            forecast_map = {
-                request_id: {
-                    **dict(forecast_map.get(request_id, {})),
-                    **{profile: {"predicted_loss": loss} for profile, loss in losses.items()},
-                }
-                for request_id, losses in predicted_losses.items()
+            merged_forecasts = {
+                request_id: dict(values) for request_id, values in forecast_map.items()
             }
+            for request_id, losses in predicted_losses.items():
+                merged_forecasts.setdefault(request_id, {}).update(
+                    {profile: {"predicted_loss": loss} for profile, loss in losses.items()}
+                )
+            forecast_map = merged_forecasts
 
         # Checkpoint imports are local to keep the basic replay module usable
         # by callers that do not need persistence and avoid an import cycle.
@@ -373,7 +386,7 @@ class MeasuredReplayBackend:
                         arrival_index=request.arrival_index,
                     )
                     checkpoint_store.save(checkpoint)
-                    policy.restore(policy_before)
+                policy.restore(policy_before)
                 raise
 
             outcome = ReplayOutcome(request, profile, row, state, state_after, events)

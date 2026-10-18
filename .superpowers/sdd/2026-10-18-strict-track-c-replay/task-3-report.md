@@ -10,6 +10,7 @@ Changes:
 - Session resident and cumulative values, cross-session updates, explicit restore/recompute/offload/preempt/reject events, and global resident memory are copied from measured transitions. The budget never selects a victim or derives a resource action.
 - Preserved the original scaffold's fixed-profile and positional compatibility path when no budget is supplied; strict callers receive `ReplayOutcome` values.
 - Added focused tests for four-tuple isolation, missing-data non-mutation, missing transitions, and affected-session identity.
+- Follow-up hardening restores policy state after a failed selection without checkpoint, preserves forecasts while applying predicted-loss overrides, rejects empty affected-session lists for preemption, and rejects conflicting top-level versus session update values.
 
 Verification:
 
