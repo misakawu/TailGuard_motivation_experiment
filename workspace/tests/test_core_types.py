@@ -2,7 +2,7 @@ import math
 
 import unittest
 
-from experiment.core_types import Request, ResourceTransition, measurement_key
+from experiment.core_types import ProfileMeasurement, Request, ReplayState, ResourceTransition, measurement_key
 
 
 def test_measurement_key_distinguishes_same_request_id_in_two_sessions():
@@ -22,3 +22,28 @@ def test_resource_transition_rejects_non_finite_or_negative_memory():
 
 def test_request_effective_prompt_includes_history():
     assert Request("r", "new", history_turns=("old",)).effective_prompt == "old\nnew"
+
+
+def test_nested_fields_are_immutable_and_numeric_types_are_strict():
+    request = Request("r", "p", metadata={"nested": {"x": [1]}})
+    with unittest.TestCase().assertRaises(TypeError):
+        request.metadata["nested"]["x"] += (2,)
+    with unittest.TestCase().assertRaisesRegex(ValueError, "resident_kv_mib_after"):
+        ResourceTransition(resident_kv_mib_after="1")
+    with unittest.TestCase().assertRaisesRegex(ValueError, "event_index"):
+        ReplayState(global_budget_mib=1, event_index=True)
+
+
+def test_empty_session_and_invalid_transition_are_rejected():
+    with unittest.TestCase().assertRaisesRegex(ValueError, "session_id"):
+        Request("r", "p", session_id="")
+    with unittest.TestCase().assertRaisesRegex(ValueError, "resource_transition"):
+        ProfileMeasurement("r", "p", measured=True, resource_transition="bad")
+
+
+def test_nested_session_updates_are_frozen_and_validated():
+    transition = ResourceTransition(session_updates={"s": {"resident_kv_mib": 2.0}})
+    with unittest.TestCase().assertRaises(TypeError):
+        transition.session_updates["s"]["resident_kv_mib"] = 3.0
+    with unittest.TestCase().assertRaisesRegex(ValueError, "session_updates"):
+        ResourceTransition(session_updates={"s": {"resident_kv_mib": "2"}})
