@@ -117,6 +117,17 @@ def _resolve_url(repo_type: str, repo_id: str, revision: str, filename: str) -> 
     return f"{MIRROR}/{prefix}{repo_id}/resolve/{revision}/{encoded_filename}"
 
 
+def _open_metadata(url: str):
+    """Open mirror metadata, retrying forbidden anonymous requests with a UA."""
+    try:
+        return urlopen(url, timeout=60)
+    except HTTPError as exc:
+        if exc.code != 403:
+            raise
+        request = URLRequest(url, headers={"User-Agent": "TailGuardKV-motivation-experiment/1.0"})
+        return urlopen(request, timeout=60)
+
+
 def download_asset(asset: str, data_root: Path, sources_path: Path | None = None) -> dict:
     sources_file = sources_path or REPOSITORY_ROOT / "workspace/experiment/prepare/sources.yaml"
     sources = json.loads(sources_file.read_text(encoding="utf-8"))
@@ -128,7 +139,7 @@ def download_asset(asset: str, data_root: Path, sources_path: Path | None = None
     requested_revision = spec["revision"]
     api_url = f"{MIRROR}/api/{_api_path(repo_type)}/{repo_id}/revision/{requested_revision}?blobs=true"
     try:
-        with urlopen(api_url, timeout=60) as response:
+        with _open_metadata(api_url) as response:
             metadata = json.load(response)
     except (HTTPError, URLError) as exc:
         raise RuntimeError(f"Hugging Face mirror metadata request failed: {api_url}: {exc}") from exc

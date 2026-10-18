@@ -72,6 +72,34 @@ class DownloadTests(unittest.TestCase):
             self.assertIn("/api/datasets/owner/data/revision/main?blobs=true", requests[0])
             self.assertIn("/datasets/owner/data/resolve/frozen-revision/data.json", requests[1])
 
+    def test_metadata_request_retries_with_user_agent_after_forbidden(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = root / "sources.json"
+            sources.write_text(json.dumps({"assets": {"tiny": {
+                "repo_id": "owner/data", "repo_type": "dataset", "revision": "main",
+                "include": ["*.json"],
+            }}}), encoding="utf-8")
+            calls = []
+            metadata = json.dumps({"sha": "frozen", "siblings": [{
+                "rfilename": "data.json", "lfs": {"oid": hashlib.sha256(b"asset").hexdigest()}, "size": 5,
+            }]}).encode()
+
+            def open_request(request, timeout):
+                calls.append(request)
+                if len(calls) == 1:
+                    from urllib.error import HTTPError
+                    raise HTTPError(str(request), 403, "forbidden", {}, None)
+                return _Response(metadata, 200)
+
+            with patch("experiment.prepare.download_assets.urlopen", side_effect=open_request):
+                with patch("experiment.prepare.download_assets.download_file", side_effect=lambda url, destination, **kwargs: (
+                    destination.parent.mkdir(parents=True, exist_ok=True), destination.write_bytes(b"asset"), kwargs["expected_sha256"]
+                )[-1]):
+                    download_asset("tiny", root / "data", sources)
+            self.assertEqual(calls[0], calls[1].full_url)
+            self.assertEqual(calls[1].get_header("User-agent"), "TailGuardKV-motivation-experiment/1.0")
+
     def _open_response(self, requested_ranges):
         def open_request(request, timeout):
             self.assertEqual(timeout, 60)
