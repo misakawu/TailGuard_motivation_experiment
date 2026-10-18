@@ -13,6 +13,7 @@ def context_for(
     profiles=("full_transformers", "snapkv_keep_20", "lmcache_exact_offload"),
     forecasts=None,
     current_measurements=None,
+    state=None,
 ):
     if forecasts is None:
         forecasts = {
@@ -37,7 +38,7 @@ def context_for(
         }
     return PolicyContext(
         request=Request("r1", "question"),
-        state=ReplayState(global_budget_mib=100.0),
+        state=state or ReplayState(global_budget_mib=100.0),
         candidates=profiles,
         forecasts=forecasts,
         current_measurements=current_measurements,
@@ -97,6 +98,31 @@ class PolicyTests(unittest.TestCase):
         )
         restored.restore(snapshot)
         self.assertEqual(restored.snapshot(), snapshot)
+
+    def test_utility_budget_uses_absolute_predicted_resident_amount(self):
+        forecasts = {
+            "vllm_full": ProfileForecast(
+                predicted_loss=0.0,
+                expected_ttft_ms=100.0,
+                expected_kv_increment_mib=50.0,
+                expected_resident_kv_mib=100.0,
+            ),
+            "snapkv_keep_20": ProfileForecast(
+                predicted_loss=0.1,
+                expected_ttft_ms=20.0,
+                expected_kv_increment_mib=10.0,
+                expected_resident_kv_mib=10.0,
+            ),
+        }
+        context = context_for(
+            profiles=("vllm_full", "snapkv_keep_20"),
+            forecasts=forecasts,
+            state=ReplayState(global_budget_mib=100.0, global_resident_kv_mib=95.0),
+        )
+        decision = create_policy(
+            "utility_dynamic", profiles=["vllm_full", "snapkv_keep_20"]
+        ).choose(context)
+        self.assertEqual(decision.profile, "snapkv_keep_20")
 
     def test_only_quality_oracle_receives_current_measurements(self):
         request = Request("r1", "question")

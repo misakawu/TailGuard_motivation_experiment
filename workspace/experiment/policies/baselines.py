@@ -113,13 +113,12 @@ class BaselinePolicy(Policy):
     def _utility(self, context: PolicyContext, candidates: list[str]) -> PolicyDecision:
         lossy = [profile for profile in candidates if not _is_exact(profile)]
         budget = context.state.global_budget_mib
-        available = context.state.global_resident_kv_mib
         feasible = [
             profile
             for profile in lossy
             if (
                 _forecast(context, profile).expected_resident_kv_mib is None
-                or available + _forecast(context, profile).expected_resident_kv_mib <= budget
+                or _forecast(context, profile).expected_resident_kv_mib <= budget
             )
         ]
         if not feasible:
