@@ -407,6 +407,13 @@ class ReplayCheckpointStore:
                 raise ValueError(f"checkpoint mismatch: consumed measurement {key}")
         if checkpoint.outcome_hash != content_hash(checkpoint.outcomes):
             raise ValueError("checkpoint mismatch: committed outcomes")
+        if checkpoint.outcomes:
+            if checkpoint.state != checkpoint.outcomes[-1].state_after:
+                raise ValueError("checkpoint mismatch: state")
+            if checkpoint.next_arrival_index != checkpoint.outcomes[-1].request.arrival_index + 1:
+                raise ValueError("checkpoint mismatch: next_arrival_index")
+        elif checkpoint.next_arrival_index != 0:
+            raise ValueError("checkpoint mismatch: next_arrival_index")
 
 
 __all__ = [

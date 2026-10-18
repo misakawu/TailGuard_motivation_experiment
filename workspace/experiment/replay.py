@@ -217,7 +217,8 @@ class MeasuredReplayBackend:
             resident = current_update["resident_kv_mib"]
         if current_update.get("cumulative_kv_mib") is not None:
             cumulative = current_update["cumulative_kv_mib"]
-        sessions[session_id] = SessionState(session_id, resident, cumulative, current.active)
+        active = current_update.get("active", current.active)
+        sessions[session_id] = SessionState(session_id, resident, cumulative, active)
 
         for affected_id in sorted(changed_other_sessions):
             previous = sessions.get(affected_id)
@@ -358,6 +359,7 @@ class MeasuredReplayBackend:
                     for profile in candidates
                     if (row := self.measurements.get(measurement_key(request, profile))) is not None
                 }
+            observed_measurements = tuple((current_measurements or {}).values())
             context = PolicyContext(
                 request=request,
                 state=_copy_state(state),
@@ -385,6 +387,10 @@ class MeasuredReplayBackend:
                         profile=error.profile,
                         arrival_index=request.arrival_index,
                     )
+                    for observed in observed_measurements:
+                        checkpoint.consumed_measurements[
+                            json.dumps(list(observed.measurement_key), separators=(",", ":"), ensure_ascii=False)
+                        ] = content_hash(observed)
                     checkpoint_store.save(checkpoint)
                 policy.restore(policy_before)
                 raise
@@ -399,6 +405,10 @@ class MeasuredReplayBackend:
                 checkpoint.consumed_measurements[
                     json.dumps(list(row.measurement_key), separators=(",", ":"), ensure_ascii=False)
                 ] = content_hash(row)
+                for observed in observed_measurements:
+                    checkpoint.consumed_measurements[
+                        json.dumps(list(observed.measurement_key), separators=(",", ":"), ensure_ascii=False)
+                    ] = content_hash(observed)
                 checkpoint.outcomes = list(committed)
                 checkpoint.outcome_hash = content_hash(checkpoint.outcomes)
                 checkpoint.last_failure = None
