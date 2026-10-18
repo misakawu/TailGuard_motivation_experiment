@@ -47,3 +47,15 @@ def test_nested_session_updates_are_frozen_and_validated():
         transition.session_updates["s"]["resident_kv_mib"] = 3.0
     with unittest.TestCase().assertRaisesRegex(ValueError, "session_updates"):
         ResourceTransition(session_updates={"s": {"resident_kv_mib": "2"}})
+
+
+def test_boolean_flags_and_integer_counters_are_strict():
+    with unittest.TestCase().assertRaisesRegex(ValueError, "arrival_index"):
+        Request("r", "p", arrival_index=True)
+    with unittest.TestCase().assertRaisesRegex(ValueError, "preemptions"):
+        ProfileMeasurement("r", "p", measured=True, preemptions=True)
+    with unittest.TestCase().assertRaisesRegex(ValueError, "measured"):
+        ProfileMeasurement("r", "p", measured="yes")
+    with unittest.TestCase().assertRaisesRegex(ValueError, "active"):
+        from experiment.core_types import SessionState
+        SessionState("s", active=1)

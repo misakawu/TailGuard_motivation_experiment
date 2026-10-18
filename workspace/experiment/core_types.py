@@ -48,7 +48,7 @@ class Request:
             raise ValueError("session_id must be non-empty when provided")
         if isinstance(self.turn_index, bool) or not isinstance(self.turn_index, int) or self.turn_index < 0:
             raise ValueError("turn_index must be a non-negative integer")
-        if not isinstance(self.arrival_index, int) or self.arrival_index < 0:
+        if isinstance(self.arrival_index, bool) or not isinstance(self.arrival_index, int) or self.arrival_index < 0:
             raise ValueError("arrival_index must be a non-negative integer")
         object.__setattr__(self, "history_turns", tuple(self.history_turns))
         object.__setattr__(self, "metadata", _freeze_mapping(self.metadata))
@@ -126,6 +126,8 @@ class ProfileMeasurement:
     resource_transition: ResourceTransition | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.measured, bool) or not isinstance(self.ok, bool):
+            raise ValueError("measured and ok must be boolean")
         if self.session_id == "":
             raise ValueError("session_id must be non-empty when provided")
         if not isinstance(self.resource_transition, (ResourceTransition, type(None))):
@@ -136,7 +138,7 @@ class ProfileMeasurement:
             _nonnegative(getattr(self, name), name)
         for name in ("preemptions", "rejections"):
             value = getattr(self, name)
-            if not isinstance(value, int) or value < 0:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
         object.__setattr__(self, "extra", _freeze_mapping(self.extra))
         if self.affected_session_ids is not None:
@@ -155,6 +157,8 @@ class SessionState:
     active: bool = True
 
     def __post_init__(self) -> None:
+        if not isinstance(self.active, bool):
+            raise ValueError("active must be boolean")
         _nonnegative(self.resident_kv_mib, "resident_kv_mib")
         _nonnegative(self.cumulative_kv_mib, "cumulative_kv_mib")
 
