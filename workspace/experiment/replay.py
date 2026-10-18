@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+import json
 from math import isfinite
 from typing import Any
 
@@ -277,9 +278,13 @@ class MeasuredReplayBackend:
         *,
         forecasts: Mapping[str, Mapping[str, ProfileForecast | Mapping[str, Any]]] | None = None,
         predicted_losses: Mapping[str, Mapping[str, float]] | None = None,
+        checkpoint_store: Any | None = None,
+        resume: bool = False,
     ) -> list[ReplayOutcome]:
         if not isinstance(policy, Policy):
             raise TypeError("policy must be a Policy")
+        if resume and checkpoint_store is None:
+            raise ValueError("resume requires checkpoint_store")
         ordered = self._ordered_requests(requests)
         forecast_map: dict[str, Mapping[str, Any]] = dict(forecasts or {})
         if predicted_losses:
@@ -290,9 +295,44 @@ class MeasuredReplayBackend:
                 }
                 for request_id, losses in predicted_losses.items()
             }
-        state = ReplayState(global_budget_mib=self.global_budget_mib)
-        selected: list[str] = []
-        for request in ordered:
+
+        # Checkpoint imports are local to keep the basic replay module usable
+        # by callers that do not need persistence and avoid an import cycle.
+        checkpoint = None
+        committed: list[ReplayOutcome] = []
+        start_index = 0
+        if checkpoint_store is not None:
+            from .checkpoint import ReplayCheckpointStore, ReplayFailure, content_hash
+
+            if not isinstance(checkpoint_store, ReplayCheckpointStore):
+                raise TypeError("checkpoint_store must be a ReplayCheckpointStore")
+            if resume:
+                checkpoint = checkpoint_store.load()
+                checkpoint_store.validate_resume(
+                    checkpoint,
+                    ordered,
+                    policy,
+                    self.measurements,
+                )
+                if checkpoint.state.global_budget_mib != self.global_budget_mib:
+                    raise ValueError("checkpoint mismatch: global_budget_mib")
+                policy.restore(checkpoint.policy_snapshot)
+                start_index = checkpoint.next_arrival_index
+                if start_index < 0 or start_index > len(ordered):
+                    raise ValueError("checkpoint mismatch: next_arrival_index")
+                committed = list(checkpoint.outcomes)
+                state = checkpoint.state
+            else:
+                checkpoint = checkpoint_store.start(ordered, policy, list(self.measurements.values()))
+                checkpoint.state = ReplayState(global_budget_mib=self.global_budget_mib)
+                checkpoint_store.save(checkpoint)
+                state = checkpoint.state
+        else:
+            state = ReplayState(global_budget_mib=self.global_budget_mib)
+
+        for index in range(start_index, len(ordered)):
+            request = ordered[index]
+            policy_before = policy.snapshot()
             candidates = tuple(policy.profiles)
             row_forecasts = {
                 profile: _as_forecast(forecast_map.get(request.request_id, {}).get(profile))
@@ -312,16 +352,55 @@ class MeasuredReplayBackend:
                 forecasts=row_forecasts,
                 current_measurements=current_measurements,
             )
-            decision = policy.choose(context)
-            profile = decision.profile if isinstance(decision, PolicyDecision) else str(decision)
-            row = self._lookup(request, profile, state)
-            transition = self._transition_for(row, state, request, profile)
-            state_after, _ = self._apply_transition(state, request, profile, transition)
-            selected.append(profile)
+            try:
+                decision = policy.choose(context)
+                profile = decision.profile if isinstance(decision, PolicyDecision) else str(decision)
+                row = self._lookup(request, profile, state)
+                transition = self._transition_for(row, state, request, profile)
+                state_after, events = self._apply_transition(state, request, profile, transition)
+            except ReplayIncompleteError as error:
+                if checkpoint_store is not None and checkpoint is not None:
+                    # A failed request has not committed a state transition or
+                    # policy update.  Restore the pre-decision snapshot so a
+                    # repaired row is replayed exactly like a clean run.
+                    checkpoint.state = state
+                    checkpoint.next_arrival_index = index
+                    checkpoint.policy_snapshot = dict(policy_before)
+                    checkpoint.last_failure = ReplayFailure(
+                        failure_type=error.failure_type,
+                        request_id=request.request_id,
+                        profile=error.profile,
+                        arrival_index=request.arrival_index,
+                    )
+                    checkpoint_store.save(checkpoint)
+                    policy.restore(policy_before)
+                raise
+
+            outcome = ReplayOutcome(request, profile, row, state, state_after, events)
+            committed.append(outcome)
             state = state_after
-        # The policy must be called once per request.  Build outcome snapshots
-        # from the selected sequence without calling the policy again.
-        outcomes = self._run_selected(ordered, selected)
+            if checkpoint_store is not None and checkpoint is not None:
+                checkpoint.state = state
+                checkpoint.next_arrival_index = index + 1
+                checkpoint.policy_snapshot = dict(policy.snapshot())
+                checkpoint.consumed_measurements[
+                    json.dumps(list(row.measurement_key), separators=(",", ":"), ensure_ascii=False)
+                ] = content_hash(row)
+                checkpoint.outcomes = list(committed)
+                checkpoint.outcome_hash = content_hash(checkpoint.outcomes)
+                checkpoint.last_failure = None
+                checkpoint_store.save(checkpoint)
+
+        if checkpoint_store is not None and checkpoint is not None:
+            checkpoint.state = state
+            checkpoint.next_arrival_index = len(ordered)
+            checkpoint.policy_snapshot = dict(policy.snapshot())
+            checkpoint.outcomes = list(committed)
+            checkpoint.outcome_hash = content_hash(checkpoint.outcomes)
+            checkpoint.last_failure = None
+            checkpoint_store.save(checkpoint)
+
+        outcomes = committed
         if not self._strict:
             return [outcome.measurement for outcome in outcomes]  # type: ignore[return-value]
         return outcomes
