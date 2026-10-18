@@ -224,3 +224,35 @@ __marimo__/
 # json会话文件
 .json
 .jsonl
+
+# Experiment assets and generated output
+data/**
+!data/.gitkeep
+results/**
+!results/.gitkeep
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+*.onnx
+*.engine
+*.parquet
+*.npz
+*.npy
+
+# Local runtime state and credentials
+.env
+.env.*
+!.env.example
+.docker/
+.docker-state/
+secrets/
+credentials*
+id_rsa*
+id_ed25519*
+*.pem
+*.key
+
+# Plan execution scratch
+.superpowers/

@@ -1,0 +1,26 @@
+FROM nvcr.io/nvidia/l4t-pytorch:r36.4.0-pth2.5-py3
+
+ARG LMCACHE_COMMIT
+ARG VLLM_VERSION=0.8.5
+ARG USER_ID=1000
+ARG GROUP_ID=1000
+ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 \
+    VLLM_TARGET_DEVICE=cuda TORCH_CUDA_ARCH_LIST=8.7
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake git libnuma-dev ninja-build python3-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY docker/requirements.track_b.txt /tmp/requirements.txt
+RUN python3 -m pip install --no-cache-dir -r /tmp/requirements.txt \
+    && python3 -m pip install --no-cache-dir "vllm==${VLLM_VERSION}" --no-build-isolation \
+    && test -n "${LMCACHE_COMMIT}" \
+    && printf '%s' "${LMCACHE_COMMIT}" | grep -Eq '^[0-9a-fA-F]{40}$' \
+    && git clone https://github.com/LMCache/LMCache.git /opt/lmcache \
+    && git -C /opt/lmcache checkout --detach "${LMCACHE_COMMIT}" \
+    && python3 -m pip install --no-cache-dir /opt/lmcache
+
+RUN groupadd -g ${GROUP_ID} dev 2>/dev/null || true && \
+    useradd -m -u ${USER_ID} -g ${GROUP_ID} -s /bin/bash dev 2>/dev/null || true
+WORKDIR /workspace
+USER dev
+ENTRYPOINT ["python3", "-m", "experiment.track_b"]

@@ -1,0 +1,137 @@
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        USER_ID: ${USER_ID:-1000}
+        GROUP_ID: ${GROUP_ID:-1000}
+    image: baseline_experiment-dev:latest
+    container_name: baseline_experiment-dev
+    runtime: nvidia
+    network_mode: host
+    ipc: host
+    shm_size: 2g
+    stdin_open: true
+    tty: true
+    command: bash
+    user: "${USER_ID:-1000}:${GROUP_ID:-1000}"
+    environment:
+      - DISPLAY=${DISPLAY:-}
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - PYTHONUNBUFFERED=1
+      - EXPERIMENT_IMAGE_DIGEST=${EXPERIMENT_IMAGE_DIGEST:-}
+      - GIT_REVISION=${GIT_REVISION:-}
+    volumes:
+      - ./workspace:/workspace
+      - ./data:/data:ro
+      - ./data/models:/models:ro
+      - ./results:/results:rw
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - pip-cache:/home/dev/.cache/pip
+      - /usr/bin/tegrastats:/usr/bin/tegrastats:ro
+      - /run/jtop.sock:/run/jtop.sock
+    working_dir: /workspace
+
+  profile-eval:
+    profiles: ["track-a"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.track_a
+      args:
+        USER_ID: ${USER_ID:-1000}
+        GROUP_ID: ${GROUP_ID:-1000}
+        KVPRESS_COMMIT: ${KVPRESS_COMMIT:-}
+    image: tailguard-experiment:track-a
+    user: "${USER_ID:-1000}:${GROUP_ID:-1000}"
+    runtime: nvidia
+    network_mode: host
+    ipc: host
+    shm_size: 2g
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      PYTHONUNBUFFERED: "1"
+      EXPERIMENT_IMAGE_DIGEST: ${EXPERIMENT_IMAGE_DIGEST:-}
+      GIT_REVISION: ${GIT_REVISION:-}
+    volumes:
+      - ./workspace:/workspace
+      - ./data:/data:ro
+      - ./data/models:/models:ro
+      - ./results:/results:rw
+      - /usr/bin/tegrastats:/usr/bin/tegrastats:ro
+    working_dir: /workspace
+    entrypoint: ["python3", "-m", "experiment.track_a"]
+
+  vllm:
+    profiles: ["track-b"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.track_b
+      args:
+        USER_ID: ${USER_ID:-1000}
+        GROUP_ID: ${GROUP_ID:-1000}
+        LMCACHE_COMMIT: ${LMCACHE_COMMIT:-}
+    image: tailguard-experiment:track-b
+    user: "${USER_ID:-1000}:${GROUP_ID:-1000}"
+    runtime: nvidia
+    network_mode: host
+    ipc: host
+    shm_size: 2g
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      PYTHONUNBUFFERED: "1"
+      EXPERIMENT_IMAGE_DIGEST: ${EXPERIMENT_IMAGE_DIGEST:-}
+      GIT_REVISION: ${GIT_REVISION:-}
+    volumes:
+      - ./workspace:/workspace
+      - ./data:/data:ro
+      - ./data/models:/models:ro
+      - ./results:/results:rw
+      - /usr/bin/tegrastats:/usr/bin/tegrastats:ro
+    working_dir: /workspace
+    entrypoint: ["python3", "-m", "experiment.track_b"]
+
+  lmcache:
+    profiles: ["track-b"]
+    image: tailguard-experiment:track-b
+    user: "${USER_ID:-1000}:${GROUP_ID:-1000}"
+    runtime: nvidia
+    network_mode: host
+    ipc: host
+    shm_size: 2g
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      PYTHONUNBUFFERED: "1"
+      EXPERIMENT_IMAGE_DIGEST: ${EXPERIMENT_IMAGE_DIGEST:-}
+      GIT_REVISION: ${GIT_REVISION:-}
+    volumes:
+      - ./workspace:/workspace
+      - ./data:/data:ro
+      - ./data/models:/models:ro
+      - ./results:/results:rw
+      - /usr/bin/tegrastats:/usr/bin/tegrastats:ro
+    working_dir: /workspace
+    entrypoint: ["python3", "-m", "experiment.track_b"]
+
+  asset-prep:
+    profiles: ["assets"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        USER_ID: ${USER_ID:-1000}
+        GROUP_ID: ${GROUP_ID:-1000}
+    image: baseline_experiment-assets:latest
+    user: "${USER_ID:-1000}:${GROUP_ID:-1000}"
+    volumes:
+      - ./workspace:/workspace
+      - ./data:/data:rw
+    working_dir: /workspace
+    command: bash
+
+volumes:
+  pip-cache:

@@ -1,0 +1,28 @@
+{
+  "assets": {
+    "qwen2.5-7b-instruct": {
+      "repo_id": "Qwen/Qwen2.5-7B-Instruct",
+      "repo_type": "model",
+      "revision": "main",
+      "include": ["*.json", "*.model", "*.safetensors", "*.txt", "*.tiktoken"]
+    },
+    "topiocqa": {
+      "repo_id": "Salesforce/TopiOCQA",
+      "repo_type": "dataset",
+      "revision": "main",
+      "include": ["*.json", "*.jsonl", "*.parquet", "*.csv"]
+    },
+    "qrecc": {
+      "repo_id": "Salesforce/QReCC",
+      "repo_type": "dataset",
+      "revision": "main",
+      "include": ["*.json", "*.jsonl", "*.parquet", "*.csv"]
+    },
+    "longbench": {
+      "repo_id": "THUDM/LongBench",
+      "repo_type": "dataset",
+      "revision": "main",
+      "include": ["*.json", "*.jsonl", "*.parquet", "*.csv"]
+    }
+  }
+}

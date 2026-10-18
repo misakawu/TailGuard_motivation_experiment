@@ -1,0 +1,6 @@
+profile,backend,compression_ratio,retained_ratio,mean_loss,q95_loss,cvar95_loss,violation_rate,peak_memory_mib,latency_ms
+full_transformers,transformers,0.0,1.0,,,,,,
+quantized_cache_4bit,transformers,0.0,1.0,,,,,,
+snapkv_keep_50,transformers,0.5,0.5,,,,,,
+snapkv_keep_20,transformers,0.8,0.2,,,,,,
+streamingllm_keep_20,transformers,0.8,0.2,,,,,,

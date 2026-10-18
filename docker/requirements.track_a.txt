@@ -1,0 +1,4 @@
+transformers==4.51.3
+accelerate==1.6.0
+optimum-quanto==0.2.7
+safetensors==0.5.3
