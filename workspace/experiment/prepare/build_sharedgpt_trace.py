@@ -124,7 +124,7 @@ def collect_sharedgpt_candidates(conversations, tokenizer, *, context_limit=3276
                      'source_segment_policy': 'one eligible original segment per source session; minimum content SHA256; no concatenation',
                      'session_sha256': hashlib.sha256(session_id.encode()).hexdigest(),
                      'messages': prompt_messages, 'prompt_text': rendered, 'prompt_token_ids': token_ids,
-                     'prompt_token_count': len(token_ids),
+                     'prompt_token_count': len(token_ids), 'message_token_counts': lengths,
                      'prompt_token_ids_sha256': hashlib.sha256(json.dumps(token_ids, separators=(',', ':')).encode('ascii')).hexdigest(),
                      'content_sha256': content_hash, 'length_bucket': tier,
                      'user_turn_count': sum(m['role'] == 'user' for m in prompt_messages),
@@ -148,7 +148,36 @@ def collect_sharedgpt_candidates(conversations, tokenizer, *, context_limit=3276
                   'buckets': dict(sorted(Counter(r['length_bucket'] for r in rows).items()))}
 
 
+def validate_strict_candidates(candidates):
+    if not candidates:
+        return
+    validate_trace_rows(sorted(candidates, key=lambda row: row.get('arrival_index', -1)))
+    for row in candidates:
+        messages = row.get('messages')
+        if not isinstance(messages, list) or sum(m.get('role') == 'user' for m in messages) < 8:
+            raise ValueError('strict candidate requires normalized messages and eight user turns')
+        count = len(row['prompt_token_ids'])
+        if _bucket(count) != row.get('length_bucket') or count + 128 > 32768:
+            raise ValueError('strict candidate length bucket or generation reserve mismatch')
+        if _junk(messages):
+            raise ValueError('strict candidate contains code or repetitive dump')
+        lengths = row.get('message_token_counts')
+        if (not isinstance(lengths, list) or len(lengths) != len(messages)
+                or any(type(n) is not int or n <= 0 for n in lengths)
+                or sum(lengths) > count or max(lengths) / sum(lengths) > .5):
+            raise ValueError('strict candidate message token counts or dominant message invalid')
+        for message in messages:
+            content = message.get('content')
+            if not isinstance(content, str) or '\ufffd' in content or '\x00' in content:
+                raise ValueError('strict candidate invalid content encoding')
+            try:
+                content.encode('utf-8', errors='strict')
+            except UnicodeError as error:
+                raise ValueError('strict candidate invalid content encoding') from error
+
+
 def select_frozen_trace(candidates, reviews):
+    validate_strict_candidates(candidates)
     by_id = {r['session_id']: r for r in candidates}
     if len(by_id) != len(candidates):
         raise ValueError('duplicate candidate session')

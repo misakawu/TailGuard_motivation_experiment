@@ -120,7 +120,7 @@ def failed(row):
         'failed', 'failure', 'oom', 'refused', 'incomplete', 'environment_failure'}
 
 
-def analyze(sources, rows, reviews, *, profiles=None):
+def analyze(sources, rows, reviews, *, profiles=None, expected_repeats=(0,)):
     active, superseded_count = active_records(rows)
     tasks, _ = blind_tasks(sources, active)
     source_map = defaultdict(list)
@@ -158,6 +158,21 @@ def analyze(sources, rows, reviews, *, profiles=None):
             issues.append({'kind': 'history_review_unknown', 'review_id': task['review_id']})
         metrics.append(metric)
     profiles = sorted(set(profiles or [r.get('profile') for r in active]))
+    expected_by_profile = Counter()
+    missing_by_profile = Counter()
+    for source in sources:
+        for profile in profiles:
+            for repeat in expected_repeats:
+                expected_by_profile[profile] += 1
+                present = any(source_key(r) == source_key(source) and r.get('dataset') == source.get('dataset')
+                              and r.get('profile') == profile and r.get('repeat', 0) == repeat
+                              and r.get('prompt_token_ids_sha256') == source.get('prompt_token_ids_sha256')
+                              for r in active)
+                if not present:
+                    missing_by_profile[profile] += 1
+                    issues.append({'kind': 'missing_expected_generation', 'input_id': source_key(source),
+                                   'dataset': source.get('dataset'), 'checkpoint_id': source.get('checkpoint_id'),
+                                   'profile': profile, 'repeat': repeat})
     # Full frozen input identity + checkpoint + token hash + repeat; never pair across fingerprint.
     def pair_key(m):
         return (m['dataset'], m['input_id'], m['checkpoint_id'], m['input_fingerprint'],
@@ -203,7 +218,8 @@ def analyze(sources, rows, reviews, *, profiles=None):
                 'service_failure_rate': sum(r['failed'] for r in current) / len(current) if current else None}
     for profile in profiles:
         current = [r for r in metrics if r['profile'] == profile]
-        result['profiles'][profile] = summary(current)
+        result['profiles'][profile] = {**summary(current), 'expected_record_n': expected_by_profile[profile],
+                                       'missing_record_n': missing_by_profile[profile]}
         groupings = defaultdict(list)
         for r in current:
             groupings['dataset:' + str(r['dataset'])].append(r)
@@ -276,6 +292,7 @@ def main():
     parser.add_argument('command', choices=['export', 'report'])
     parser.add_argument('--freeze-dir', type=Path, required=True)
     parser.add_argument('--reviews', type=Path)
+    parser.add_argument('--output-dir', type=Path, help='versioned report output; default freeze directory')
     parser.add_argument('--second-reviews', type=Path)
     parser.add_argument('--adjudications', type=Path)
     parser.add_argument('--qrecc-source', type=Path)
@@ -303,7 +320,11 @@ def main():
     adjudications = import_reviews(tasks, list(read_ndjson(args.adjudications))) if args.adjudications else {}
     agreement = review_agreement(first, second, selected, adjudications)
     final = {**first, **adjudications}
-    metrics, summary = analyze(sources, rows, final)
+    config = read_json(batch / 'configs/frozen_config.json')
+    if not config.get('profiles'):
+        raise ValueError('frozen configuration must declare expected profiles')
+    metrics, summary = analyze(sources, rows, final, profiles=config['profiles'])
+    output_dir = args.output_dir or args.freeze_dir
     summary['ai_agreement'] = agreement
     summary['ai_agreement']['reviewer_independence'] = False
     summary['ppl'] = summarize_ppl(batch)
@@ -314,7 +335,7 @@ def main():
         source_by_id = {source_key(s): s for s in sources}
         for item in audit:
             item['source_sha256_matches'] = source_by_id[item['input_id']].get('source_sha256') == source_hash
-        write_frozen(args.freeze_dir / 'qrecc_source_audit.json', canonical_json({
+        write_frozen(output_dir / 'qrecc_source_audit.json', canonical_json({
             'source_path': str(args.qrecc_source.resolve()), 'source_sha256': source_hash, 'records': audit}))
         summary['qrecc_audit'] = {'records': len(audit), 'Question_n': sum(r['measured_field'] == 'Question' for r in audit),
                                 'Rewrite_n': sum(r['measured_field'] == 'Rewrite' for r in audit),
@@ -323,8 +344,8 @@ def main():
     from .freeze_track_a import sha256_file
     summary['review_provenance'] = {str(p): sha256_file(p)
                                     for p in [args.reviews, args.second_reviews, args.adjudications] if p}
-    write_ndjson(args.freeze_dir / 'track_a_per_request_metrics.ndjson', metrics)
-    write_frozen(args.freeze_dir / 'track_a_quality_summary.json', canonical_json(summary))
+    write_ndjson(output_dir / 'track_a_per_request_metrics.ndjson', metrics)
+    write_frozen(output_dir / 'track_a_quality_summary.json', canonical_json(summary))
     text = '# Track A 样本级质量统计\n\n'
     text += '本报告为 transformers 单请求结果，不代表 vLLM 服务压力；不做 Track A/B 绝对时延或质量排名。\n\n'
     text += '历史一致性由 AI 评审，偏离阶段文档原定人工审核。两遍由同一助手在同一会话完成，第二遍隐藏首遍判定并倒序呈现，但并非独立评审者，存在上下文记忆偏差。模型 revision 和解码参数未知，不保证重跑一致。'
@@ -339,11 +360,11 @@ def main():
     text += '不等同于正式 PPL 失败；正式缺失/失败在证据索引 coverage 中保留。\n\n'
     text += '## QReCC 输入来源与语义偏差\n\n正式 prompt 保持原样；来源逐条见冻结 manifest source_ref/source_sha256。'
     text += 'Question/Rewrite 原始字段对照记录见 qrecc_source_audit.json；使用 Rewrite 会削弱历史指代依赖，不能据此推断强依赖性能。\n'
-    write_frozen(args.freeze_dir / 'track_a_quality_summary.md', text)
+    write_frozen(output_dir / 'track_a_quality_summary.md', text)
     missing = {'issue_counts': dict(Counter(i['kind'] for i in summary['issues'])), 'issues': summary['issues'],
                'missing_first_reviews': len(tasks) - len(first), 'missing_second_reviews': len(selected) - agreement['completed_n'],
                'unresolved_adjudications': agreement['unresolved']}
-    write_frozen(args.freeze_dir / 'track_a_missing_data.md', '# 缺失与配对问题\n\n```json\n' + canonical_json(missing) + '```\n')
+    write_frozen(output_dir / 'track_a_missing_data.md', '# 缺失与配对问题\n\n```json\n' + canonical_json(missing) + '```\n')
     print(f'Reported {len(metrics)} records; issues={missing["issue_counts"]}; AI review agreement={agreement}')
 
 

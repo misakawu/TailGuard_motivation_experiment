@@ -42,3 +42,15 @@
 | `data/manifests/sharedgpt_pressure_coverage_v1.json` | `8e7f43c8ea9acf197767014b6055844dea54073c56fea206b1230f1a014b2814` |
 | `data/manifests/sharedgpt_pressure_v1.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
 | `data/manifests/sharedgpt_targets_v1.jsonl` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+
+## 审查修订的统计报告
+
+新增预期覆盖计数，期望 profile 来自冻结配置、输入来自正式 manifest。正式批次没有整体缺失的 profile 或输入，原结论不变；原报告保留，当前报告位于 `coverage-v2/`。新增输出索引为 `results/stage01-02_output_sha256_v2.json`。
+
+| 路径 | SHA256 |
+| --- | --- |
+| `results/stage01/track-a-small-formal-20261117T1059Z/coverage-v2/qrecc_source_audit.json` | `bfa3c26f2942560fd7726511d36f04ac2f99769f6809e82188b30d62687ce9f0` |
+| `results/stage01/track-a-small-formal-20261117T1059Z/coverage-v2/track_a_missing_data.md` | `9310f4df4a1cd93b2a7d51b081c6434f77479a2b34d1e62218a98e7f28558312` |
+| `results/stage01/track-a-small-formal-20261117T1059Z/coverage-v2/track_a_per_request_metrics.ndjson` | `a17a41e1a111174a667b55fdbd8447006d76018b52540a5145b6cb7a89e3fbda` |
+| `results/stage01/track-a-small-formal-20261117T1059Z/coverage-v2/track_a_quality_summary.json` | `34131f51e24977dd09fecbed180f90f9a18b6e1c7946d0c5c6c471ffb537f864` |
+| `results/stage01/track-a-small-formal-20261117T1059Z/coverage-v2/track_a_quality_summary.md` | `33eb37de449c0898bb59f6a7957453be44d2a3c935d170357623765e08ff044a` |

@@ -90,3 +90,15 @@ def test_unknown_judgments_completed_but_not_in_agreement_denominator():
     assert result['completed_n'] == 1
     assert result['comparable_n'] == 0
     assert result['agreement_rate'] is None
+
+
+def test_manifest_inputs_and_expected_profiles_survive_total_absence():
+    source, rows, reviews = fixture()
+    absent = {**source, 'input_id':'absent', 'sample_id':'absent'}
+    _, summary = analyze([source, absent], rows[:1], reviews,
+                         profiles=['full_transformers','p'])
+    assert summary['profiles']['p']['expected_record_n'] == 2
+    assert summary['profiles']['p']['missing_record_n'] == 2
+    assert summary['profiles']['full_transformers']['missing_record_n'] == 1
+    missing = [i for i in summary['issues'] if i['kind']=='missing_expected_generation']
+    assert len(missing) == 3

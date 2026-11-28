@@ -22,17 +22,15 @@ def conversation(sid='s', size=600):
 
 def candidates():
     from experiment.prepare.build_sharedgpt_trace import BUCKETS
-    rows=[]
-    for bucket, _, _ in BUCKETS:
+    source = []
+    for (bucket, _, _), size in zip(BUCKETS, [600, 900, 1300, 1800]):
         for i in range(20):
-            rows.append({'session_id': f'{bucket}-{i:02}', 'sample_id': f'{bucket}-{i:02}',
-                         'request_id': f'{bucket}-{i:02}', 'length_bucket': bucket,
-                         'content_sha256': 'hash'})
-    return rows
+            source.append(conversation(f'{bucket}-{i:02}', size))
+    return collect_sharedgpt_candidates(source, Tokenizer())[0]
 
 
 def approvals(rows):
-    return [{'session_id': r['session_id'], 'content_sha256': 'hash', 'depends_on_history': True,
+    return [{'session_id': r['session_id'], 'content_sha256': r['content_sha256'], 'depends_on_history': True,
              'reason': 'refers to previous answer', 'evidence_refs': ['messages:14', 'messages:13'],
              'reviewer': {'type': 'AI', 'model_revision': 'unknown'}} for r in rows if r['session_id'].endswith(('15','16','17','18','19'))]
 
@@ -140,3 +138,19 @@ def test_distinct_source_segments_choose_one_without_concatenation():
     assert rows[0]['source_segment_count'] == 2
     assert len(rows[0]['messages']) == 15
     assert coverage['rejection_reasons']['additional_eligible_source_segment'] == 1
+
+
+@pytest.mark.parametrize('defect', ['legacy', 'bucket', 'turns', 'reserve'])
+def test_freeze_revalidates_strict_eligibility(defect):
+    rows,_ = collect_sharedgpt_candidates([conversation()],Tokenizer())
+    row = rows[0]
+    if defect == 'legacy': del row['messages']
+    if defect == 'bucket': row['length_bucket']='24K+'
+    if defect == 'turns': row['messages']=row['messages'][:3]
+    if defect == 'reserve':
+        row['prompt_token_ids']=list(range(32700))
+        row['prompt_token_count']=32700
+        row['length_bucket']='24K+'
+        row['prompt_token_ids_sha256']=hashlib.sha256(json.dumps(row['prompt_token_ids'],separators=(',',':')).encode()).hexdigest()
+    with pytest.raises(ValueError):
+        select_frozen_trace(rows, [])
