@@ -91,7 +91,7 @@ class RepositoryAuditTests(unittest.TestCase):
         self.assertIn("docker compose build dev", rebuild)
         self.assertNotIn("docker compose build\n", rebuild)
 
-    def test_build_scripts_refuse_the_other_track_image(self):
+    def test_build_scripts_do_not_require_removing_the_other_track_image(self):
         with tempfile.TemporaryDirectory() as directory:
             temp_root = Path(directory)
             bin_dir = temp_root / "bin"
@@ -123,10 +123,11 @@ class RepositoryAuditTests(unittest.TestCase):
                     ["bash", str(ROOT / "scripts" / script)],
                     cwd=ROOT, env=environment, capture_output=True, text=True,
                 )
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertFalse(marker.exists())
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(marker.exists())
                 lock_dir = Path(environment["BUILD_LOCK_DIR"])
                 lock_dir.mkdir()
+                marker.unlink()
                 unlocked_environment = {**environment, "MOCK_PRESENT_IMAGE": ""}
                 locked = subprocess.run(
                     ["bash", str(ROOT / "scripts" / script)],

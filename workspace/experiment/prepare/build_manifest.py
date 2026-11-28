@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .render_prompt import render_prompt
+
 
 REQUIRED_FIELDS = (
     "sample_id",
@@ -63,10 +65,16 @@ def select_candidates(
     return selected
 
 
-def build_manifest(records: list[dict[str, Any]], tokenizer: Any) -> list[dict[str, Any]]:
+def build_manifest(
+    records: list[dict[str, Any]],
+    tokenizer: Any,
+    *,
+    max_sessions: dict[str, int] | None = None,
+    max_checkpoints: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     seen: set[str] = set()
     result = []
-    for index, source in enumerate(select_candidates(records)):
+    for index, source in enumerate(select_candidates(records, max_sessions=max_sessions, max_checkpoints=max_checkpoints)):
         missing = [field for field in REQUIRED_FIELDS if field not in source]
         if missing:
             raise ValueError(f"record {index} missing required fields: {', '.join(missing)}")
@@ -82,7 +90,9 @@ def build_manifest(records: list[dict[str, Any]], tokenizer: Any) -> list[dict[s
         prompt = str(source["prompt"]).strip()
         if not prompt:
             raise ValueError(f"record {index} has empty prompt")
-        answer = source["reference_answer"]
+        answer = source.get("reference_answer")
+        if answer is None and source.get("reference_answers"):
+            answer = source["reference_answers"][0]
         if not answer or (isinstance(answer, str) and not answer.strip()):
             raise ValueError(f"record {index} has empty reference_answer")
         if not isinstance(source["evidence_turns"], (list, tuple)) or not source["evidence_turns"]:
@@ -90,24 +100,34 @@ def build_manifest(records: list[dict[str, Any]], tokenizer: Any) -> list[dict[s
         labels = source["history_dependency_labels"]
         if not isinstance(labels, (list, tuple)) or not labels:
             raise ValueError(f"record {index} has invalid history_dependency_labels")
-        token_ids = tokenizer.encode(prompt, add_special_tokens=False)
+        rendered = render_prompt(source, tokenizer)
+        token_ids = rendered["prompt_token_ids"]
         if not token_ids:
             raise ValueError(f"record {index} produced no prompt tokens")
-        packed_ids = json.dumps(list(token_ids), separators=(",", ":")).encode("ascii")
         result.append(
             {
                 **source,
                 "sample_id": sample_id,
-                "prompt_token_ids": list(token_ids),
-                "prompt_token_count": len(token_ids),
-                "prompt_token_ids_sha256": hashlib.sha256(packed_ids).hexdigest(),
+                "reference_answers": [str(item) for item in (source.get("reference_answers") or [answer]) if str(item).strip()],
+                **rendered,
             }
         )
     return result
 
 
 def write_manifest(rows: list[dict[str, Any]], output: Path) -> str:
+    if output.exists() and output.stat().st_size > 0:
+        raise ValueError(f"output already exists and is non-empty: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
+    rows = sorted(
+        rows,
+        key=lambda row: (
+            str(row.get("dataset", "")),
+            str(row.get("session_id", "")),
+            str(row.get("checkpoint_id", "")),
+            str(row.get("sample_id", "")),
+        ),
+    )
     content = "".join(
         json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
         for row in rows
@@ -126,6 +146,10 @@ def main() -> None:
     parser.add_argument("--tokenizer", type=Path, default=Path("/models/qwen2.5-7b-instruct"))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if not args.input.exists():
+        raise FileNotFoundError(args.input)
+    if not args.tokenizer.exists():
+        raise FileNotFoundError(args.tokenizer)
     from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)

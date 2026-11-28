@@ -7,6 +7,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from .validate_trace import validate_trace_rows
+
 
 BUCKETS = (
     ("8K-12K", 8192, 12288),
@@ -140,6 +142,45 @@ def write_trace(rows: list[dict[str, Any]], output: Path) -> str:
     )
     output.write_text(content, encoding="utf-8")
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _read_rows(path: Path) -> list[dict[str, Any]]:
+    if path.suffix == ".json":
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, list) else value.get("rows", [])
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def build_trace_candidates(source: Path, output: Path) -> str:
+    rows = _read_rows(source)
+    ordered = sorted(rows, key=lambda row: (int(row.get("arrival_index", 0)), str(row.get("session_id", ""))))
+    validate_trace_rows(ordered)
+    return write_trace(ordered, output)
+
+
+def freeze_trace_targets(candidates: Path, target_ids: Path, trace_output: Path, target_output: Path) -> dict[str, str | int]:
+    rows = _read_rows(candidates)
+    validate_trace_rows(rows)
+    raw_targets = json.loads(target_ids.read_text(encoding="utf-8"))
+    target_values = raw_targets.get("session_ids", raw_targets) if isinstance(raw_targets, dict) else raw_targets
+    if not isinstance(target_values, list) or len(set(map(str, target_values))) != len(target_values):
+        raise ValueError("target session IDs must be a unique list")
+    targets = {str(item) for item in target_values}
+    available = {str(row["session_id"]) for row in rows}
+    missing = targets - available
+    if missing:
+        raise ValueError(f"target session ID does not exist: {sorted(missing)}")
+    target_rows = [row for row in rows if str(row["session_id"]) in targets]
+    background_rows = [row for row in rows if str(row["session_id"]) not in targets]
+    overlap = {row["request_id"] for row in target_rows} & {row["request_id"] for row in background_rows}
+    if overlap:
+        raise ValueError(f"request IDs cross trace boundary: {sorted(overlap)}")
+    trace_digest = write_trace(background_rows, trace_output)
+    target_digest = write_trace(target_rows, target_output)
+    return {
+        "background_sha256": trace_digest, "target_sha256": target_digest,
+        "background_count": len(background_rows), "target_count": len(target_rows),
+    }
 
 
 def main() -> None:

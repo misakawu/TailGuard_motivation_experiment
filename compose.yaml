@@ -43,7 +43,7 @@ services:
         USER_ID: ${USER_ID:-1000}
         GROUP_ID: ${GROUP_ID:-1000}
         KVPRESS_COMMIT: ${KVPRESS_COMMIT:-}
-    image: tailguard-experiment:track-a
+    image: ${TRACK_A_IMAGE:-tailguard-experiment:track-a-small-v1}
     user: "${USER_ID:-1000}:${GROUP_ID:-1000}"
     runtime: nvidia
     network_mode: host
@@ -55,12 +55,28 @@ services:
       PYTHONUNBUFFERED: "1"
       EXPERIMENT_IMAGE_DIGEST: ${EXPERIMENT_IMAGE_DIGEST:-}
       GIT_REVISION: ${GIT_REVISION:-}
+      EXPERIMENT_DATA_ROOT: ${EXPERIMENT_DATA_ROOT:-/mnt/ssd/misakawu/baseline_experiment/data}
+      EXPERIMENT_MODEL_ROOT: ${EXPERIMENT_MODEL_ROOT:-/mnt/ssd/misakawu/baseline_experiment/data/models}
+      RESULTS_ROOT: ${RESULTS_ROOT:-/home/misakawu/work/results}
+      TRACK_A_CACHE_ROOT: ${TRACK_A_CACHE_ROOT:-/mnt/ssd/tailguard-track-a-cache}
+      TORCH_EXTENSIONS_DIR: /cache/torch_extensions
+      HF_HOME: /cache/huggingface
+      MAX_JOBS: "2"
+      CUDA_HOME: /usr/local/cuda
+      PATH: /usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      LD_LIBRARY_PATH: /opt/cuda-nvtx/lib:/usr/local/cuda/lib64:/usr/local/cuda/targets/aarch64-linux/lib:/opt/cupti:/opt/cusparselt:/opt/host-cuda/openblas-pthread:/opt/host-cuda:/opt/host-cuda/tegra:/usr/lib/aarch64-linux-gnu
     volumes:
       - ./workspace:/workspace
-      - ./data:/data:ro
-      - ./data/models:/models:ro
-      - ./results:/results:rw
+      - ${EXPERIMENT_DATA_ROOT:-/mnt/ssd/misakawu/baseline_experiment/data}:/data:${TRACK_A_DATA_MODE:-ro}
+      - ${EXPERIMENT_MODEL_ROOT:-/mnt/ssd/misakawu/baseline_experiment/data/models}:/models:ro
+      - ${RESULTS_ROOT:-/home/misakawu/work/results}:/results:rw
+      - ${TRACK_A_CACHE_ROOT:-/mnt/ssd/tailguard-track-a-cache}:/cache:rw
+      - ${TRACK_A_CACHE_ROOT:-/mnt/ssd/tailguard-track-a-cache}/quanto-build:/usr/local/lib/python3.10/dist-packages/optimum/quanto/library/extensions/cuda/build:rw
       - /usr/bin/tegrastats:/usr/bin/tegrastats:ro
+      - /usr/local/cuda:/usr/local/cuda:ro
+      - /usr/lib/aarch64-linux-gnu:/opt/host-cuda:ro
+      - /mnt/ssd/orin-bench/venvs/lm-eval/lib/python3.10/site-packages/triton/backends/nvidia/lib/cupti:/opt/cupti:ro
+      - /mnt/ssd/orin-bench/venvs/lm-eval/lib/python3.10/site-packages/nvidia/cusparselt/lib:/opt/cusparselt:ro
     working_dir: /workspace
     entrypoint: ["python3", "-m", "experiment.track_a"]
 
@@ -85,12 +101,16 @@ services:
       PYTHONUNBUFFERED: "1"
       EXPERIMENT_IMAGE_DIGEST: ${EXPERIMENT_IMAGE_DIGEST:-}
       GIT_REVISION: ${GIT_REVISION:-}
+      LD_LIBRARY_PATH: /opt/cupti:/opt/cusparselt:/opt/host-cuda/openblas-pthread:/opt/host-cuda:/usr/local/cuda/targets/aarch64-linux/lib
     volumes:
       - ./workspace:/workspace
       - ./data:/data:ro
       - ./data/models:/models:ro
       - ./results:/results:rw
       - /usr/bin/tegrastats:/usr/bin/tegrastats:ro
+      - /usr/lib/aarch64-linux-gnu:/opt/host-cuda:ro
+      - /mnt/ssd/orin-bench/venvs/lm-eval/lib/python3.10/site-packages/triton/backends/nvidia/lib/cupti:/opt/cupti:ro
+      - /mnt/ssd/orin-bench/venvs/lm-eval/lib/python3.10/site-packages/nvidia/cusparselt/lib:/opt/cusparselt:ro
     working_dir: /workspace
     entrypoint: ["python3", "-m", "experiment.track_b"]
 
@@ -108,12 +128,16 @@ services:
       PYTHONUNBUFFERED: "1"
       EXPERIMENT_IMAGE_DIGEST: ${EXPERIMENT_IMAGE_DIGEST:-}
       GIT_REVISION: ${GIT_REVISION:-}
+      LD_LIBRARY_PATH: /opt/cupti:/opt/cusparselt:/opt/host-cuda/openblas-pthread:/opt/host-cuda:/usr/local/cuda/targets/aarch64-linux/lib
     volumes:
       - ./workspace:/workspace
       - ./data:/data:ro
       - ./data/models:/models:ro
       - ./results:/results:rw
       - /usr/bin/tegrastats:/usr/bin/tegrastats:ro
+      - /usr/lib/aarch64-linux-gnu:/opt/host-cuda:ro
+      - /mnt/ssd/orin-bench/venvs/lm-eval/lib/python3.10/site-packages/triton/backends/nvidia/lib/cupti:/opt/cupti:ro
+      - /mnt/ssd/orin-bench/venvs/lm-eval/lib/python3.10/site-packages/nvidia/cusparselt/lib:/opt/cusparselt:ro
     working_dir: /workspace
     entrypoint: ["python3", "-m", "experiment.track_b"]
 
@@ -130,6 +154,7 @@ services:
     volumes:
       - ./workspace:/workspace
       - ./data:/data:rw
+      - ./data/models:/models:ro
     working_dir: /workspace
     command: bash
 

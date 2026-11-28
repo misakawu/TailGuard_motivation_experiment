@@ -6,6 +6,16 @@ from experiment.track_a import PROFILE_CONFIGS, validate_smoke_rows
 
 
 class TrackAConfigTests(unittest.TestCase):
+    def test_track_a_image_has_cuda_compiler_toolchain(self):
+        dockerfile = Path(__file__).resolve().parents[2] / "docker/Dockerfile.track_a"
+        text = dockerfile.read_text(encoding="utf-8")
+        self.assertIn("l4t-cuda:12.6.11-runtime", text)
+        self.assertIn("cuda-nvtx-12-6", text)
+        self.assertIn("rustc", text)
+        self.assertIn("--no-binary safetensors", text)
+        self.assertIn("build-essential", text)
+        self.assertIn("ninja-build", text)
+
     def test_required_profiles_are_defined(self):
         self.assertEqual(
             set(PROFILE_CONFIGS),

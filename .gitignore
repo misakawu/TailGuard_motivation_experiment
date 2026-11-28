@@ -228,6 +228,7 @@ __marimo__/
 # Experiment assets and generated output
 data/**
 !data/.gitkeep
+/data
 results/**
 !results/.gitkeep
 *.safetensors
@@ -238,8 +239,14 @@ results/**
 *.onnx
 *.engine
 *.parquet
+*.part
+*.meta.json
 *.npz
 *.npy
+
+# Small checked-in test fixtures
+!workspace/tests/fixtures/
+!workspace/tests/fixtures/*
 
 # Local runtime state and credentials
 .env

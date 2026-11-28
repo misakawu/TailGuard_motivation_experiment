@@ -9,6 +9,7 @@ from experiment.track_b import (
     validate_exact_offload_result,
     request_latency_ms,
     require_fresh_output,
+    normalize_engine_metrics,
 )
 
 
@@ -94,4 +95,11 @@ class TrackBConfigTests(unittest.TestCase):
             output.write_text("old run\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "already exists"):
                 require_fresh_output(output)
+
+    def test_engine_metric_snapshots_difference_counters_but_keep_gauges(self):
+        first = normalize_engine_metrics({"preemptions": 3, "offload_bytes": 100, "block_usage_ratio": 0.4})
+        second = normalize_engine_metrics({"preemptions": 5, "offload_bytes": 180, "block_usage_ratio": 0.7}, first)
+        self.assertEqual(second["preemptions"], 2)
+        self.assertEqual(second["offload_bytes"], 80)
+        self.assertEqual(second["block_usage_ratio"], 0.7)
 

@@ -4,11 +4,12 @@ import argparse
 import hashlib
 import json
 import math
+import time
 from pathlib import Path
 from typing import Any
 
 from .environment import capture_environment
-from .schema import append_ndjson
+from .schema import append_ndjson, new_execution_id, new_run_id
 
 
 PROFILE_CONFIGS = {
@@ -98,6 +99,52 @@ def require_fresh_output(path: Path) -> None:
         raise ValueError(f"output already exists and is non-empty: {path}")
 
 
+_COUNTER_METRICS = {"offload_bytes", "preemptions", "recomputations", "rejections"}
+_GAUGE_METRICS = {"active_kv_tokens", "block_usage_ratio"}
+
+
+def normalize_engine_metrics(raw_metrics: Any, previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    values: dict[str, Any] = {field: None for field in EXACT_OFFLOAD_FIELDS[:-1]}
+    if isinstance(raw_metrics, dict):
+        source = raw_metrics
+    else:
+        source = {}
+        for metric in raw_metrics or []:
+            name = getattr(metric, "name", None)
+            value = getattr(metric, "value", None)
+            if name is not None:
+                source[name] = value
+    for name in values:
+        value = source.get(name)
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            values[name] = value
+    if previous:
+        for name in _COUNTER_METRICS:
+            current = values.get(name)
+            old = previous.get(name)
+            if isinstance(current, (int, float)) and isinstance(old, (int, float)):
+                values[name] = max(0, current - old)
+    return values
+
+
+def record_engine_event(
+    output: Path, *, run_id: str, event_name: str, metrics: dict[str, Any],
+    event_scope: str = "batch", event_semantics: str = "delta", batch_id: str | None = None,
+) -> None:
+    if event_scope not in {"request", "batch", "run"}:
+        raise ValueError("invalid engine event scope")
+    if event_semantics not in {"delta", "cumulative_snapshot"}:
+        raise ValueError("invalid engine event semantics")
+    row = {
+        "schema_version": 2, "record_kind": "engine_event", "run_id": run_id,
+        "event_name": event_name, "event_scope": event_scope,
+        "event_semantics": event_semantics, "metrics": metrics,
+    }
+    if batch_id is not None:
+        row["batch_id"] = batch_id
+    append_ndjson(output, "engine_event", row)
+
+
 def validate_exact_output_match(full_rows: list[dict[str, Any]], exact_rows: list[dict[str, Any]]) -> None:
     def index(rows: list[dict[str, Any]], label: str) -> dict[str, dict[str, Any]]:
         indexed = {}
@@ -138,21 +185,16 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def _vllm_metrics(engine: Any) -> dict[str, Any]:
-    metrics = {field: None for field in EXACT_OFFLOAD_FIELDS[:-1]}
+def _vllm_metrics(engine: Any, previous: dict[str, Any] | None = None) -> dict[str, Any]:
     getter = getattr(engine, "get_metrics", None)
     if callable(getter):
-        for metric in getter() or []:
-            name = getattr(metric, "name", None)
-            value = getattr(metric, "value", None)
-            if name in metrics:
-                metrics[name] = value
-    return metrics
+        return normalize_engine_metrics(getter() or [], previous)
+    return normalize_engine_metrics({}, previous)
 
 
 def run_trace(
     backend: str, profile: str, manifest: Path, trace: Path, output: Path,
-    model_path: Path,
+    model_path: Path, *, pressure_config: dict[str, Any] | None = None,
 ) -> None:
     require_fresh_output(output)
     environment_output = output.with_suffix(".environment.jsonl")
@@ -193,6 +235,7 @@ def run_trace(
     if transfer is not None:
         engine_kwargs["kv_transfer_config"] = transfer
     llm = LLM(**engine_kwargs)
+    run_id = new_run_id()
     append_ndjson(
         output.with_suffix(".environment.jsonl"),
         "environment",
@@ -200,13 +243,55 @@ def run_trace(
             model_path=model_path,
             tokenizer_path=model_path,
             startup_args=["--backend", backend, "--profile", profile],
+            run_id=run_id,
         ),
     )
     sampling = SamplingParams(temperature=0.0, top_p=1.0, max_tokens=128, seed=42)
     vllm_prompts = [{"prompt_token_ids": row["prompt_token_ids"]} for row in prompts]
-    generated = llm.generate(vllm_prompts, sampling, use_tqdm=False)
+    batch_id = f"batch-{run_id}"
+    batch_started_ns = time.monotonic_ns()
+    append_ndjson(output, "batch_start", {
+        "schema_version": 2, "record_kind": "batch_start", "run_id": run_id,
+        "batch_id": batch_id, "started_monotonic_ns": batch_started_ns,
+        "request_count": len(prompts), "scope": "batch",
+    })
+    executions = []
+    for source in prompts:
+        execution_id = new_execution_id()
+        started_ns = time.monotonic_ns()
+        executions.append((execution_id, started_ns))
+        append_ndjson(output, "request_start", {
+            "schema_version": 2, "record_kind": "request_start", "run_id": run_id,
+            "execution_id": execution_id, "sample_id": str(source["request_id"]),
+            "backend": backend, "profile": profile, "repeat": 0,
+            "started_monotonic_ns": started_ns, "batch_id": batch_id,
+        })
+    try:
+        generated = llm.generate(vllm_prompts, sampling, use_tqdm=False)
+    except Exception as exc:
+        failure_ns = time.monotonic_ns()
+        for source, (execution_id, _) in zip(prompts, executions):
+            append_ndjson(output, "request_failure", {
+                "schema_version": 2, "record_kind": "request_failure", "run_id": run_id,
+                "execution_id": execution_id, "sample_id": str(source["request_id"]),
+                "failure_type": type(exc).__name__, "diagnostic": str(exc),
+                "batch_id": batch_id,
+            })
+            append_ndjson(output, "request_end", {
+                "schema_version": 2, "record_kind": "request_end", "run_id": run_id,
+                "execution_id": execution_id, "sample_id": str(source["request_id"]),
+                "ended_monotonic_ns": failure_ns, "ok": False,
+                "failure_type": type(exc).__name__, "batch_id": batch_id,
+            })
+        raise
     engine_metrics = _vllm_metrics(getattr(llm, "llm_engine", llm))
-    for source, result in zip(prompts, generated):
+    append_ndjson(output, "engine_event", {
+        "schema_version": 2, "record_kind": "engine_event", "run_id": run_id,
+        "batch_id": batch_id, "event_name": "engine_metrics_snapshot",
+        "event_scope": "batch", "event_semantics": "cumulative_snapshot",
+        "metrics": engine_metrics,
+    })
+    for source, result, (execution_id, start_ns) in zip(prompts, generated, executions):
         completion = result.outputs[0]
         output_ids = list(completion.token_ids)
         output_hash = hashlib.sha256(json.dumps(output_ids, separators=(",", ":")).encode("ascii")).hexdigest()
@@ -215,8 +300,9 @@ def run_trace(
         first_token_time = getattr(request_metrics, "first_token_time", None)
         ttft_ms = (first_token_time - arrival_time) * 1000 if arrival_time and first_token_time else None
         row = {
-            "schema_version": 1,
-            "run_id": output.parent.name,
+            "schema_version": 2, "record_kind": "inference_result",
+            "run_id": run_id, "execution_id": execution_id,
+            "sample_id": str(source["request_id"]),
             "request_id": str(source["request_id"]),
             "session_id": source.get("session_id"),
             "arrival_index": source.get("arrival_index"),
@@ -230,17 +316,45 @@ def run_trace(
             "latency_ms": request_latency_ms(request_metrics),
             "ttft_ms": ttft_ms,
             "peak_memory_mib": None,
-            "active_kv_tokens": engine_metrics["active_kv_tokens"],
-            "block_usage_ratio": engine_metrics["block_usage_ratio"],
-            "offload_bytes": engine_metrics["offload_bytes"],
-            "preemptions": engine_metrics["preemptions"],
-            "recomputations": engine_metrics["recomputations"],
-            "rejections": engine_metrics["rejections"],
+            # The post-batch engine snapshot cannot be attributed to one
+            # request; retain it as a batch event above and leave request
+            # fields unavailable rather than copying a batch peak/count.
+            "active_kv_tokens": None,
+            "block_usage_ratio": None,
+            "offload_bytes": None,
+            "preemptions": None,
+            "recomputations": None,
+            "rejections": None,
+            "telemetry_scope": "batch",
             "failure_type": None if output_ids else "empty_output",
+            "started_monotonic_ns": start_ns,
+            "ended_monotonic_ns": time.monotonic_ns(),
+            "batch_id": batch_id,
+            "reference_answer": source.get("reference_answer"),
+            "source_fields": {key: source.get(key) for key in ("source", "evidence", "history") if key in source},
         }
         if profile == "lmcache_exact_offload":
-            validate_exact_offload_result(row)
+            try:
+                validate_exact_offload_result(row)
+                row["telemetry_available"] = True
+                row["telemetry_unavailable_reason"] = None
+            except ValueError as exc:
+                # Preserve the raw answer and mark telemetry unavailable; offline
+                # acceptance can then reject the row without deleting evidence.
+                row["telemetry_available"] = False
+                row["telemetry_unavailable_reason"] = str(exc)
         append_ndjson(output, "inference_result", row)
+        append_ndjson(output, "request_end", {
+            "schema_version": 2, "record_kind": "request_end", "run_id": run_id,
+            "execution_id": execution_id, "sample_id": str(source["request_id"]),
+            "ended_monotonic_ns": row["ended_monotonic_ns"], "ok": row["ok"],
+            "failure_type": row["failure_type"], "result_record": "inference_result", "batch_id": batch_id,
+        })
+    append_ndjson(output, "batch_end", {
+        "schema_version": 2, "record_kind": "batch_end", "run_id": run_id,
+        "batch_id": batch_id, "ended_monotonic_ns": time.monotonic_ns(),
+        "request_count": len(prompts), "scope": "batch",
+    })
 
 
 def main() -> None:

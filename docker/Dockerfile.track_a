@@ -1,19 +1,40 @@
-FROM nvcr.io/nvidia/l4t-pytorch:r36.4.0-pth2.5-py3
+FROM nvcr.io/nvidia/l4t-cuda:12.6.11-runtime AS track_a_base
 
 ARG KVPRESS_COMMIT
 ARG USER_ID=1000
 ARG GROUP_ID=1000
+ARG TORCH_WHEEL_URL=https://developer.download.nvidia.com/compute/redist/jp/v61/pytorch/torch-2.5.0a0+872d972e41.nv24.08.17622132-cp310-cp310-linux_aarch64.whl
 ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1
 
-RUN apt-get update && apt-get install -y --no-install-recommends git curl python3-pip \
+RUN apt-get update && apt-get install -y --no-install-recommends git curl ninja-build build-essential cmake cuda-nvtx-12-6 rustc cargo python3-pip \
     && rm -rf /var/lib/apt/lists/*
+ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse \
+    CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://rsproxy.cn/index/ \
+    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 COPY docker/requirements.track_a.txt /tmp/requirements.txt
-RUN python3 -m pip install --no-cache-dir -r /tmp/requirements.txt \
+RUN python3 -m pip install --no-cache-dir "${TORCH_WHEEL_URL}" \
+    && python3 -m pip install --no-cache-dir maturin \
+    && python3 -m pip install --no-cache-dir --no-binary safetensors -r /tmp/requirements.txt \
+    && python3 -m pip install --no-cache-dir --no-deps optimum-quanto==0.2.7 \
     && test -n "${KVPRESS_COMMIT}" \
     && printf '%s' "${KVPRESS_COMMIT}" | grep -Eq '^[0-9a-fA-F]{40}$' \
-    && git clone https://github.com/NVIDIA/kvpress.git /opt/kvpress \
-    && git -C /opt/kvpress checkout --detach "${KVPRESS_COMMIT}" \
-    && python3 -m pip install --no-cache-dir /opt/kvpress
+    && curl --fail --location --retry 5 --retry-delay 2 \
+        "https://codeload.github.com/NVIDIA/kvpress/tar.gz/${KVPRESS_COMMIT}" \
+        --output /tmp/kvpress.tar.gz \
+    && tar -xzf /tmp/kvpress.tar.gz -C /opt \
+    && mv "/opt/kvpress-${KVPRESS_COMMIT}" /opt/kvpress \
+    && rm -f /tmp/kvpress.tar.gz \
+    && python3 -m pip install --no-cache-dir --no-deps /opt/kvpress \
+    && mkdir -p /usr/local/lib/python3.10/dist-packages/optimum/quanto/library/extensions/cuda/build \
+    && chown -R ${USER_ID}:${GROUP_ID} /usr/local/lib/python3.10/dist-packages/optimum/quanto/library/extensions
+
+RUN mkdir -p /opt/cuda-nvtx/lib \
+    && cp -a /usr/local/cuda-12.6/targets/aarch64-linux/lib/libnvToolsExt.so* /opt/cuda-nvtx/lib/
+
+FROM track_a_base AS profile_eval
+# Keep the tool additions in a separate layer so the locked torch/KVPress layer is reusable.
+COPY docker/requirements.track_a_tools.txt /tmp/requirements.track_a_tools.txt
+RUN python3 -m pip install --no-cache-dir -r /tmp/requirements.track_a_tools.txt
 
 RUN groupadd -g ${GROUP_ID} dev 2>/dev/null || true && \
     useradd -m -u ${USER_ID} -g ${GROUP_ID} -s /bin/bash dev 2>/dev/null || true

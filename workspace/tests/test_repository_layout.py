@@ -19,6 +19,9 @@ class RepositoryLayoutTests(unittest.TestCase):
             "workspace/experiment/core_types.py",
             "workspace/experiment/prepare/sources.yaml",
             "workspace/experiment/prepare/download_assets.py",
+            "workspace/experiment/prepare/build_candidates.py",
+            "workspace/experiment/prepare/build_manifest.py",
+            "workspace/tests/",
             "workspace/tests/test_repository_layout.py",
         )
 

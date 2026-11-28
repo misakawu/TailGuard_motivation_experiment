@@ -1,0 +1,15 @@
+{
+  "stage": "small",
+  "seed": 42,
+  "profiles": ["full_transformers", "quantized_cache_4bit", "snapkv_keep_50", "snapkv_keep_20", "streamingllm_keep_20"],
+  "context_tokens": 8192,
+  "target_tokens": 128,
+  "corpus_token_limit": 131072,
+  "max_new_tokens": 128,
+  "prompt_max_tokens": 16384,
+  "bootstrap_draws": 10000,
+  "ppl_block_windows": 32,
+  "qa_counts": {"topiocqa": 10, "qrecc": 10, "longbench": 5},
+  "monitor_mode": "boundary",
+  "attention_backend": "sdpa"
+}

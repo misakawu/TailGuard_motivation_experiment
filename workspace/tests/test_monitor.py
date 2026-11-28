@@ -39,4 +39,8 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(summary["min_mem_available_kib"], 80)
         self.assertEqual(summary["event_counts"], {"preemption": 3, "oom": 1})
         self.assertEqual(summary["failure_types"], ["oom"])
+        self.assertEqual(summary["memory_before"], 5)
+        self.assertEqual(summary["memory_peak"], 8)
+        self.assertEqual(summary["memory_after"], 8)
+        self.assertEqual(summary["sample_count"], 2)
 

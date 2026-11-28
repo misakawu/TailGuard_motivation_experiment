@@ -35,10 +35,14 @@ docker compose run --rm --entrypoint python3 asset-prep -m experiment.prepare.do
 The downloader resolves the source revision, resumes partial files, checks available upstream SHA256 values, and writes a local asset manifest. `build_manifest` consumes a curated JSONL candidate file with the required sample, reference, evidence, and history-label fields:
 
 ```bash
-docker compose run --rm --entrypoint python3 profile-eval -m experiment.prepare.build_manifest \
+docker compose run --rm --entrypoint python3 asset-prep -m experiment.prepare.build_candidates \
+  --data-root /data --output /data/manifest_source.jsonl
+docker compose run --rm --entrypoint python3 asset-prep -m experiment.prepare.build_manifest \
   --input /data/manifest_source.jsonl --tokenizer /models/qwen2.5-7b-instruct \
-  --output /results/manifests/quality.jsonl
+  --output /data/manifests/manifest-a.jsonl
 ```
+
+Generate a second output path and compare it byte-for-byte with the first to freeze the manifest hash. Asset files, candidate JSONL, manifests, and results remain ignored local data.
 
 Prepare the SharedGPT background trace in two passes. First export candidates without `--target-ids`, review the local prompt text, then list the 20 reviewed session IDs in an ignored JSON file and rerun with that file. The final trace has 60 background sessions and the separate target file has 20 cases.
 
@@ -98,3 +102,28 @@ docker compose config
 The `dev` service is the default Compose workload. Track A, Track B, and asset preparation are opt-in services (`profile-eval`, `vllm`/`lmcache`, and `asset-prep` respectively), so a default development startup does not build or start experiment tracks. Build each track explicitly and remove the Track A image before building Track B.
 
 The code and environment definitions are available, but asset downloads, image builds, and 2K/8K Orin smoke gates must be recorded before the repository can claim experimental readiness. Do not add downloaded data, model weights, credentials, or generated results to Git.
+
+## Task 4 telemetry and provenance
+
+Each experiment run must use a new, empty directory under `results/`. Track A and
+Track B write schema v2 NDJSON records with a run ID, per-execution ID, sample
+ID, backend/profile/repeat, request boundaries, raw answer text and token IDs,
+and the measured memory source. Environment records retain UTC and monotonic
+clock anchors, process identity, image and Git identifiers, package versions,
+model/tokenizer fingerprints, and startup configuration. Missing host telemetry
+is recorded as `null` with an unavailable reason; it is never treated as zero.
+
+The monitor defaults to a 1 Hz tegrastats reader and accepts 500 ms, 1000 ms,
+or 2000 ms intervals. `aggregate_request_window` reports only observations
+inside the request window, including an explicit unavailable summary when no
+sample was captured. `check_run_records(results/<run>)` performs offline
+referential checks for missing environments, orphaned or incomplete executions,
+duplicate ends, and sampling gaps; it does not score outputs or classify load.
+## Paired quality analysis
+
+After a run, `experiment.analyze_quality` reads raw NDJSON records and pairs
+each profile with the `full_transformers` baseline using the sample ID and
+prompt token hash. PPL is computed from summed reference-token NLL, so samples
+with different target lengths are weighted by token count. Missing telemetry,
+failed requests, and unavailable probabilities remain explicit and are not
+treated as zero.

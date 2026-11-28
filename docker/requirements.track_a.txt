@@ -1,4 +1,11 @@
 transformers==4.51.3
+jinja2==3.1.6
 accelerate==1.6.0
-optimum-quanto==0.2.7
 safetensors==0.5.3
+numpy==1.26.4
+pytest==8.3.5
+cachetools==5.5.2
+datasets==2.21.0
+pandas==2.2.3
+protobuf==5.29.3
+sentencepiece==0.2.0

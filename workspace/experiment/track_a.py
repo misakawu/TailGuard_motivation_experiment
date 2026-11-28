@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from .environment import capture_environment
-from .schema import append_ndjson
+from .ppl import score_reference_ppl
+from .schema import append_ndjson, new_execution_id, new_run_id
 
 
 PROFILE_CONFIGS = {
@@ -111,7 +112,74 @@ def _press_context(model: Any, config: dict[str, Any]):
     return contextlib.nullcontext(model)
 
 
-def run_manifest(profile: str, manifest: Path, output: Path, model_path: Path) -> None:
+def _ppl_record(model: Any, tokenizer: Any, source: dict[str, Any], result: dict[str, Any], run_id: str, *, ppl_enabled: bool) -> dict[str, Any]:
+    prompt_ids = list(map(int, source.get("prompt_token_ids", [])))
+    answer = str(source.get("reference_answer", "")).strip()
+    base = {
+        "schema_version": 2, "record_kind": "ppl_result", "run_id": run_id,
+        "execution_id": result["execution_id"], "sample_id": result["sample_id"],
+        "profile": result["profile"], "eval_mode": "reference_continuation",
+        "context_token_ids_sha256": token_ids_sha256(prompt_ids),
+        "target_token_ids_sha256": token_ids_sha256([]), "nll_sum": None,
+        "token_count": 0, "ppl": None, "failure_type": None, "unavailable_reason": None,
+    }
+    if not ppl_enabled:
+        base["unavailable_reason"] = "disabled"
+        return base
+    if not answer:
+        base["unavailable_reason"] = "empty_reference_answer"
+        return base
+    try:
+        target_ids = list(map(int, tokenizer.encode(answer, add_special_tokens=False)))
+        if not target_ids:
+            base["unavailable_reason"] = "empty_reference_tokens"
+            return base
+        import torch
+        full_ids = torch.tensor([prompt_ids + target_ids], dtype=torch.long, device=model.device)
+        scored = score_reference_ppl(model, full_ids, len(prompt_ids))
+        base.update(scored)
+        return base
+    except Exception as exc:
+        base["failure_type"] = type(exc).__name__
+        base["unavailable_reason"] = str(exc)
+        return base
+
+
+def run_request_with_telemetry(
+    model: Any, tokenizer: Any, source: dict[str, Any], *, profile: str,
+    run_id: str, repeat: int = 0, input_ids: Any | None = None,
+    max_new_tokens: int = 128,
+) -> dict[str, Any]:
+    """Run one deterministic request and return the result/lifecycle association."""
+    try:
+        import torch
+        if input_ids is None:
+            input_ids = torch.tensor([source["prompt_token_ids"]], dtype=torch.long, device=model.device)
+        started_ns = time.monotonic_ns()
+        generated = model.generate(
+            input_ids=input_ids, do_sample=False, max_new_tokens=max_new_tokens,
+            pad_token_id=tokenizer.eos_token_id,
+        )
+        prompt_length = len(source["prompt_token_ids"])
+        output_ids = generated[0, prompt_length:].tolist()
+        result = {
+            "schema_version": 2, "record_kind": "inference_result", "run_id": run_id,
+            "execution_id": new_execution_id(), "sample_id": str(source["sample_id"]),
+            "backend": "transformers", "profile": profile, "repeat": repeat,
+            "ok": bool(output_ids), "output_text": tokenizer.decode(output_ids, skip_special_tokens=True),
+            "prompt_token_ids_sha256": token_ids_sha256(list(map(int, source["prompt_token_ids"]))),
+            "output_token_ids_sha256": token_ids_sha256(list(map(int, output_ids))),
+            "failure_type": None if output_ids else "empty_output",
+            "started_monotonic_ns": started_ns, "ended_monotonic_ns": time.monotonic_ns(),
+            "reference_answer": source.get("reference_answer"),
+        }
+        return {"execution_id": result["execution_id"], "result": result, "ppl": None}
+    except Exception as exc:
+        return {"execution_id": None, "result": None, "ppl": None, "failure_type": type(exc).__name__, "diagnostic": str(exc)}
+def run_manifest(
+    profile: str, manifest: Path, output: Path, model_path: Path, *,
+    ppl: bool = True, monitor_config: Any | None = None,
+) -> None:
     if profile not in PROFILE_CONFIGS:
         raise ValueError(f"unknown Track A profile: {profile}")
     try:
@@ -120,8 +188,16 @@ def run_manifest(profile: str, manifest: Path, output: Path, model_path: Path) -
     except ImportError as exc:
         raise RuntimeError("Track A requires torch and transformers") from exc
     config = PROFILE_CONFIGS[profile]
+    if output.exists() and output.stat().st_size:
+        raise ValueError(f"output already exists and is non-empty: {output}")
+    environment_output = output.with_suffix(".environment.jsonl")
+    if environment_output.exists() and environment_output.stat().st_size:
+        raise ValueError(f"environment output already exists and is non-empty: {environment_output}")
+    run_id = new_run_id()
     model = AutoModelForCausalLM.from_pretrained(
-        model_path, torch_dtype=torch.float16, device_map="auto", local_files_only=True
+        model_path, torch_dtype=torch.float16,
+        device_map={"": "cuda"} if torch.cuda.is_available() else {"": "cpu"},
+        local_files_only=True
     )
     model.eval()
     tokenizer = None
@@ -135,6 +211,7 @@ def run_manifest(profile: str, manifest: Path, output: Path, model_path: Path) -
             model_path=model_path,
             tokenizer_path=model_path,
             startup_args=["--backend", "transformers", "--profile", profile],
+            run_id=run_id,
         ),
     )
     rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -145,6 +222,14 @@ def run_manifest(profile: str, manifest: Path, output: Path, model_path: Path) -
             raise ValueError(f"prompt token hash mismatch for {source['sample_id']}")
         input_ids = torch.tensor([ids], dtype=torch.long, device=model.device)
         for repeat in range(2):
+            execution_id = new_execution_id()
+            started_ns = time.monotonic_ns()
+            append_ndjson(output, "request_start", {
+                "schema_version": 2, "record_kind": "request_start", "run_id": run_id,
+                "execution_id": execution_id, "sample_id": str(source["sample_id"]),
+                "backend": "transformers", "profile": profile, "repeat": repeat,
+                "started_monotonic_ns": started_ns,
+            })
             if torch.cuda.is_available():
                 torch.cuda.reset_peak_memory_stats()
                 torch.cuda.synchronize()
@@ -165,8 +250,24 @@ def run_manifest(profile: str, manifest: Path, output: Path, model_path: Path) -
                 context = _press_context(model, config)
             else:
                 context = contextlib.nullcontext(model)
-            with context:
-                generated = model.generate(**call_kwargs)
+            try:
+                with context:
+                    generated = model.generate(**call_kwargs)
+            except Exception as exc:
+                failure_ns = time.monotonic_ns()
+                failure_type = type(exc).__name__
+                append_ndjson(output, "request_failure", {
+                    "schema_version": 2, "record_kind": "request_failure", "run_id": run_id,
+                    "execution_id": execution_id, "sample_id": str(source["sample_id"]),
+                    "failure_type": failure_type, "diagnostic": str(exc),
+                })
+                append_ndjson(output, "request_end", {
+                    "schema_version": 2, "record_kind": "request_end", "run_id": run_id,
+                    "execution_id": execution_id, "sample_id": str(source["sample_id"]),
+                    "ended_monotonic_ns": failure_ns, "ok": False,
+                    "failure_type": failure_type,
+                })
+                raise
             if torch.cuda.is_available():
                 torch.cuda.synchronize()
                 peak_memory = torch.cuda.max_memory_allocated() / (1024 * 1024)
@@ -177,9 +278,9 @@ def run_manifest(profile: str, manifest: Path, output: Path, model_path: Path) -
             latency_ms = (time.perf_counter() - start) * 1000
             output_ids = generated[0, len(ids):].tolist()
             result = {
-                "schema_version": 1,
-                "run_id": output.parent.name,
-                "request_id": source["sample_id"],
+                "schema_version": 2, "record_kind": "inference_result",
+                "run_id": run_id, "execution_id": execution_id,
+                "sample_id": source["sample_id"], "request_id": source["sample_id"],
                 "backend": "transformers",
                 "profile": profile,
                 "ok": bool(output_ids),
@@ -193,8 +294,22 @@ def run_manifest(profile: str, manifest: Path, output: Path, model_path: Path) -
                 "repeat": repeat,
                 "compression_ratio": config.get("compression_ratio", 0.0),
                 "retained_ratio": config["retained_ratio"],
+                "profile_config": dict(config),
+                "profile_applied": True,
+                "started_monotonic_ns": started_ns,
+                "ended_monotonic_ns": time.monotonic_ns(),
+                "memory_source": "cuda_max_memory_allocated" if torch.cuda.is_available() else "resource_ru_maxrss",
+                "reference_answer": source.get("reference_answer"),
+                "source_fields": {key: source.get(key) for key in ("source", "evidence", "history") if key in source},
             }
             append_ndjson(output, "inference_result", result)
+            append_ndjson(output, "ppl_result", _ppl_record(model, tokenizer, source, result, run_id, ppl_enabled=ppl))
+            append_ndjson(output, "request_end", {
+                "schema_version": 2, "record_kind": "request_end", "run_id": run_id,
+                "execution_id": execution_id, "sample_id": str(source["sample_id"]),
+                "ended_monotonic_ns": result["ended_monotonic_ns"], "ok": result["ok"],
+                "failure_type": result["failure_type"], "result_record": "inference_result",
+            })
 
 
 def main() -> None:
@@ -208,7 +323,10 @@ def main() -> None:
     parser.add_argument("--required-profile", action="append", choices=tuple(PROFILE_CONFIGS))
     args = parser.parse_args()
     if args.check_smoke:
-        rows = [json.loads(line) for line in args.output.read_text(encoding="utf-8").splitlines() if line.strip()]
+        rows = [
+            row for line in args.output.read_text(encoding="utf-8").splitlines() if line.strip()
+            for row in [json.loads(line)] if row.get("record_kind") in {None, "inference_result"}
+        ]
         validate_smoke_rows(rows, required_profiles=set(args.required_profile or PROFILE_CONFIGS))
         print(json.dumps({"smoke": "pass", "rows": len(rows)}))
         return

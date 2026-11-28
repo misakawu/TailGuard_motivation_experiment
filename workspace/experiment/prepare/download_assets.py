@@ -24,6 +24,23 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def validate_existing_file(
+    path: Path,
+    *,
+    expected_sha256: str | None,
+    expected_size: int | None,
+) -> str | None:
+    """Return the digest for a matching file, or None when it must be fetched."""
+    if not path.is_file():
+        return None
+    if expected_size is not None and path.stat().st_size != expected_size:
+        return None
+    actual = sha256_file(path)
+    if expected_sha256 is not None and actual.lower() != expected_sha256.lower():
+        return None
+    return actual
+
+
 def download_file(
     url: str,
     destination: Path,
@@ -33,6 +50,11 @@ def download_file(
     timeout: int = 60,
 ) -> str:
     destination.parent.mkdir(parents=True, exist_ok=True)
+    existing = validate_existing_file(
+        destination, expected_sha256=expected_sha256, expected_size=expected_size
+    )
+    if existing is not None:
+        return existing
     partial = destination.with_name(destination.name + ".part")
     metadata_path = partial.with_name(partial.name + ".meta.json")
     identity = {
@@ -70,21 +92,28 @@ def download_file(
     except URLError as exc:
         raise RuntimeError(f"asset request failed (network unavailable): {url}: {exc.reason}") from exc
     with response:
-        status = getattr(response, "status", response.getcode())
+        status = getattr(response, "status", None)
+        if status is None:
+            status = response.getcode()
         append = offset > 0 and status == 206
         headers = getattr(response, "headers", None)
         content_range = headers.get("Content-Range") if headers is not None else None
-        if status == 206 and content_range:
-            try:
-                range_start = int(content_range.removeprefix("bytes ").split("-", 1)[0])
-            except (ValueError, IndexError) as exc:
-                partial.unlink(missing_ok=True)
-                metadata_path.unlink(missing_ok=True)
-                raise ValueError(f"invalid Content-Range while resuming {destination.name}") from exc
-            if range_start != (offset if append else 0):
-                partial.unlink(missing_ok=True)
-                metadata_path.unlink(missing_ok=True)
-                raise ValueError(f"resumed range starts at {range_start}, expected {offset}")
+        if status == 206:
+            if headers is not None:
+                if not content_range:
+                    partial.unlink(missing_ok=True)
+                    metadata_path.unlink(missing_ok=True)
+                    raise ValueError(f"missing Content-Range while downloading {destination.name}")
+                try:
+                    range_start = int(content_range.removeprefix("bytes ").split("-", 1)[0])
+                except (ValueError, IndexError) as exc:
+                    partial.unlink(missing_ok=True)
+                    metadata_path.unlink(missing_ok=True)
+                    raise ValueError(f"invalid Content-Range while resuming {destination.name}") from exc
+                if range_start != offset:
+                    partial.unlink(missing_ok=True)
+                    metadata_path.unlink(missing_ok=True)
+                    raise ValueError(f"resumed range starts at {range_start}, expected {offset}")
         mode = "ab" if append else "wb"
         with partial.open(mode) as output:
             while chunk := response.read(1024 * 1024):
@@ -93,6 +122,8 @@ def download_file(
             os.fsync(output.fileno())
     actual = sha256_file(partial)
     if expected_size is not None and partial.stat().st_size != expected_size:
+        partial.unlink(missing_ok=True)
+        metadata_path.unlink(missing_ok=True)
         raise ValueError(
             f"size mismatch for {destination.name}: expected {expected_size}, got {partial.stat().st_size}"
         )
@@ -165,10 +196,14 @@ def download_asset(asset: str, data_root: Path, sources_path: Path | None = None
         target = asset_dir / filename
         url = _resolve_url(repo_type, repo_id, resolved_revision, filename)
         size = sibling.get("size")
-        digest = download_file(
-            url, target, expected_sha256=expected_hash,
-            expected_size=int(size) if size is not None else None,
+        expected_size = int(size) if size is not None else None
+        digest = validate_existing_file(
+            target, expected_sha256=expected_hash, expected_size=expected_size
         )
+        if digest is None:
+            digest = download_file(
+                url, target, expected_sha256=expected_hash, expected_size=expected_size
+            )
         files.append({"path": filename, "sha256": digest, "size_bytes": target.stat().st_size})
     if not files:
         raise ValueError(f"no downloadable files matched asset {asset}")
