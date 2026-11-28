@@ -101,11 +101,16 @@ class RepositoryAuditTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 "if [ \"$1\" = image ]; then\n"
                 "  for arg in \"$@\"; do [ \"$arg\" = \"$MOCK_PRESENT_IMAGE\" ] && exit 0; done\n"
-                "  exit 1\n"
+                "  exit 0\n"
                 "fi\n"
                 "if [ \"$1\" = compose ]; then touch \"$MOCK_BUILD_MARKER\"; fi\n",
                 encoding="utf-8",
             )
+            with docker_stub.open("a") as handle:
+                handle.write('if [ "$1" = info ]; then echo /tmp; fi\n')
+            df_stub = bin_dir / "df"
+            df_stub.write_text("#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nmock 200000000 0 200000000 0%% /\n'\n")
+            df_stub.chmod(0o755)
             docker_stub.chmod(0o755)
             for script, opposing_image in (
                 ("build_track_a.sh", "tailguard-experiment:track-b"),
@@ -118,6 +123,8 @@ class RepositoryAuditTests(unittest.TestCase):
                     "BUILD_LOCK_DIR": str(temp_root / f"{script}.lock"),
                     "MOCK_PRESENT_IMAGE": opposing_image,
                     "MOCK_BUILD_MARKER": str(marker),
+                    "TRACK_A_CACHE_ROOT": str(temp_root),
+                    "TRACK_B_CACHE_ROOT": str(temp_root),
                 }
                 result = subprocess.run(
                     ["bash", str(ROOT / "scripts" / script)],

@@ -36,3 +36,15 @@
 ## 下一阶段条件
 
 资产 manifest 和压力 trace 完成 hash 冻结后，进入 Track B 环境与 smoke。
+
+## 2026-11-28 实施结果：未完全通过
+
+资产盘点已交付：`data/asset_manifest.json` 记录 10 项资产，共 16,437,997,440 bytes，包含文件级 SHA256；模型、tokenizer、模板指纹与正式批次一致。来源或 revision 无法恢复的字段保留 unknown。库存见 `docs/asset_inventory.md`。
+
+SharedGPT 本地文件实际是 NDJSON，包含 79,107 条成对 human/assistant 会话片段。18,700 个来源会话 ID 存在多片段；不假定片段顺序，不拼接，同一来源会话只允许一个独立合格片段。筛选结果为 0：77,894 条不满足轮数/角色/内容/编码，995 条不满足长度及 128 token 预留，216 条代码或重复垃圾，2 条完全重复。没有放宽门槛或补造样本。
+
+`results/stage02-staging/` 保存候选、筛选覆盖和正式 tokenizer 复算元数据。`data/manifests/sharedgpt_pressure_v1.jsonl` 与 `sharedgpt_targets_v1.jsonl` 是空的缺失证据，**不是已验收工作负载**；配套 `sharedgpt_pressure_coverage_v1.json` 标记 complete=false。没有合格 target 可供 AI 审核，没有生成三档正式调度。
+
+调度生成函数已实现：完整 60/20 输入才可生成 seed=42 的共同排列及 target 标记，Low=并发1/1000ms，Mid=4/250ms，High=8/0ms；不完整输入明确拒绝。它们仅是候选档位，需要后续 Track B 测量才能定义真实资源压力。
+
+全部输出 hash 和限制见 `pressure_trace_freeze.md`。相同冻结候选和审核输入重建的空 manifest 字节一致；这不等于完成了 60/20 可复现验收。下一阶段阻断条件：提供可追溯且满足原始门槛的真实本地会话，四档各有至少 20 个独立会话，并完成每档 5 条 target 的冻结 AI 审核，方可重新冻结完整 trace 和调度。AI 审核代替人工是用户指定偏差，不能标为人工验收。

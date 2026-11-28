@@ -26,6 +26,8 @@ class RepositoryLayoutTests(unittest.TestCase):
         )
 
         for path in ignored:
+            if path.startswith("data/") and (ROOT / "data").is_symlink():
+                path = "data"
             result = subprocess.run(
                 ["git", "check-ignore", "-q", "--no-index", path], cwd=ROOT
             )

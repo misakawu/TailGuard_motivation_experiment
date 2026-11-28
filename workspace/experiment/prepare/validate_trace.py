@@ -35,7 +35,21 @@ def validate_trace_rows(rows: list[dict[str, Any]], *, expected_sessions: int | 
         ids = row.get("prompt_token_ids")
         if not prompt or not isinstance(ids, list) or not ids:
             raise ValueError(f"trace row {request_id} has empty prompt or token IDs")
-        if _token_hash([int(item) for item in ids]) != row.get("prompt_token_ids_sha256"):
+        if any(type(item) is not int or item < 0 for item in ids):
+            raise ValueError('trace token IDs must be nonnegative integers')
+        if row.get('prompt_token_count', len(ids)) != len(ids):
+            raise ValueError('trace token count mismatch')
+        if 'messages' in row:
+            messages = row['messages']
+            if not messages or messages[-1].get('role') != 'user':
+                raise ValueError('trace messages must end with user')
+            for i, message in enumerate(messages):
+                if message.get('role') != ('user' if i % 2 == 0 else 'assistant') or not message.get('content', '').strip():
+                    raise ValueError('trace content has invalid roles or empty messages')
+            digest = hashlib.sha256(json.dumps(messages, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+            if digest != row.get('content_sha256'):
+                raise ValueError('trace content hash mismatch')
+        if _token_hash(ids) != row.get("prompt_token_ids_sha256"):
             raise ValueError(f"trace prompt token hash mismatch: {request_id}")
     if expected_sessions is not None and len(seen_session) != expected_sessions:
         raise ValueError(f"expected {expected_sessions} sessions, found {len(seen_session)}")
